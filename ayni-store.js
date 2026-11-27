@@ -95,8 +95,8 @@
  *     replaces a cached copy that holds a save still waiting - this page's,
  *     another page's or another account's (K3, L4); a cached copy left dirty
  *     with nothing queued is queued again when its app reads it.
- *   - When the browser's storage fails (full disk, iPhone after resume) the
- *     save goes up directly and is kept in this page only (`pageOnly`) until it
+ *   - When the browser's storage fails (full disk, iPhone after resume, a
+ *     database that never opened: A1-01) the save goes up directly and is kept in this page only (`pageOnly`) until it
  *     does: write() then answers { ok: false, pageOnly: true } - never "saved"
  *     with nothing kept (K2). The same for a `direct` save not sent yet.
  *   - A save that vanished before it was sent (cleared by a sign-out in another
@@ -415,6 +415,8 @@
     // mode, storage disabled): openDb() resolves to null and the helpers below
     // keep the records in memory instead, for this page only. (They used to
     // no-op, and a write then found no outbox entry to send: it was dropped.)
+    // A queued save is never one of them: pathTx() answers { ok: false } and
+    // write() keeps it as a save kept only in this page (K2, A1-01).
 
     var mem = {};   // storeName -> Map( key -> record ), when there is no IndexedDB
 
@@ -559,10 +561,15 @@
         {
             try
             {
-                var mo  = memStore( OUTBOX );
+                // A save queued in memory is kept nowhere (A1-01): that step
+                // is refused whole, nothing applied, so write() keeps it in
+                // this page (pageOnly, K2). The cache and deletes go on.
+                var mo  = memStore( OUTBOX ), ops = [];
                 var ret = apply( memStore( DOCS ).get( path ), mo.get( path ), alt ? mo.get( alt ) : undefined,
-                                 mode === "readwrite" ? { put: function ( s, r ) { memStore( s ).set( r.path, r ); },
-                                                          del: function ( s, k ) { memStore( s ).delete( k ); } } : null );
+                                 mode === "readwrite" ? { put: function ( s, r ) { ops.push( [ s, r ] ); },
+                                                          del: function ( s, k ) { ops.push( [ s, null, k ] ); } } : null );
+                if( ops.some( function ( o ) { return o[ 0 ] === OUTBOX && o[ 1 ]; } ) ) return Promise.resolve( { ok: false } );
+                ops.forEach( function ( o ) { if( o[ 1 ] ) memStore( o[ 0 ] ).set( o[ 1 ].path, o[ 1 ] ); else memStore( o[ 0 ] ).delete( o[ 2 ] ); } );
                 return Promise.resolve( { ok: true, ret: ret } );
             }
             catch ( e ) { return Promise.resolve( { ok: false } ); }
