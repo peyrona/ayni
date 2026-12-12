@@ -24,8 +24,12 @@
  * Exif: a shrunk JPEG made by a canvas has NO Exif block, so the date and the
  * GPS position - which the Photos app needs for its Map view and its timeline -
  * would be lost. copyExif() splices the original Exif back into the new file.
- * That is only possible when the source is itself a JPEG; a PNG or a HEIC has
- * no Exif to copy, and those photos arrive without a position.
+ * It reads it from a JPEG or a HEIC; a PNG has none, and those photos arrive
+ * without a position. (prepare() copies it from a JPEG only.)
+ *
+ * HEIC: Safari draws one, other browsers do not. shrinkToJpeg(), loadImg()
+ * and viewable() then decode it with libheif in a worker (see "HEIC / HEIF"
+ * below); prepare() does not, so an upload keeps the HEIC as it is.
  *
  * review() is the step before a photo goes (Chat, Drive, Write, eMail,
  * Translator...): see it, Crop, Rotate, Read text - it writes nothing.
@@ -134,6 +138,227 @@
         if ( bmp && bmp.close ) { try { bmp.close(); } catch ( e ) {} }
     }
 
+    /* decode(), and - for a HEIC the browser cannot draw - Ayni's own HEIC
+     * decoder (below). Only a File or a Blob can be one. */
+    function bitmap( source )
+    {
+        return decode( source ).catch( function ( err )
+        {
+            if ( ! ( source instanceof Blob ) || ! heifOk() ) throw err;
+            // Its JPEG copy is there already (the photo step showed it): not decoded twice.
+            var made = views.get( source );
+            if ( made ) return made.then( function ( v ) { if ( v === source ) throw err; return decode( v ); } );
+            return source.slice( 0, 64 ).arrayBuffer().then( function ( b )
+            {
+                if ( ! heifBytes( new Uint8Array( b ) ) ) throw err;
+                return heifBitmap( source );
+            } );
+        } );
+    }
+
+    //------------------------------------------------------------------------//
+    //  HEIC / HEIF: Ayni's own decoder, for a browser that has none
+    //------------------------------------------------------------------------//
+
+    /* The photo format of iPhones and of many Android cameras. Safari draws
+     * one; Chrome, Firefox and the Android browsers do not. For those,
+     * libheif (an LGPL WebAssembly build, ~1.5 MB) decodes it: fetched only
+     * the first time a HEIC has to be drawn, run in a worker so the page
+     * never freezes, one picture at a time (a 12 MP one is ~50 MB of pixels
+     * while it is decoded), and let go after 30 s with nothing to do.
+     * Where it is: window.AyniHeicUrl, else lib/libheif.js beside this file;
+     * libheif.wasm lies beside libheif.js.
+     *
+     * Only what the browser could not decode comes here, and only when its
+     * bytes say HEIF (an ftyp box with a HEIF brand): a JPEG named .HEIC
+     * (some apps send those) is drawn by the browser like any JPEG. */
+    var HEIF_EXT    = [ "heic", "heif" ];
+    var HEIF_BRANDS = [ "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1" ];
+
+    function be16( u8, o ) { return ( u8[ o ] << 8 ) | u8[ o + 1 ]; }
+    function be32( u8, o ) { return ( ( u8[ o ] << 24 ) | ( u8[ o + 1 ] << 16 ) | ( u8[ o + 2 ] << 8 ) | u8[ o + 3 ] ) >>> 0; }
+    function str4( u8, o ) { return String.fromCharCode( u8[ o ], u8[ o + 1 ], u8[ o + 2 ], u8[ o + 3 ] ); }
+
+    // A name, a File or a Blob: called or typed HEIC / HEIF?
+    function isHeif( x )
+    {
+        if ( typeof x === "string" ) return HEIF_EXT.indexOf( extOf( x ) ) !== -1;
+        var type = String( ( x && x.type ) || "" ).toLowerCase();
+        if ( /^image\/hei[cf](-sequence)?$/.test( type ) ) return true;
+        return HEIF_EXT.indexOf( extOf( x && x.name ) ) !== -1;
+    }
+
+    // A file's first bytes: an ftyp box whose major or compatible brands
+    // name HEIF (bytes 12-15 are its minor version, not a brand).
+    function heifBytes( u8 )
+    {
+        if ( ! u8 || u8.length < 16 || str4( u8, 4 ) !== "ftyp" ) return false;
+        var end = Math.min( u8.length, be32( u8, 0 ) );
+        for ( var o = 8; o + 4 <= end; o += 4 )
+            if ( o !== 12 && HEIF_BRANDS.indexOf( str4( u8, o ) ) !== -1 ) return true;
+        return false;
+    }
+
+    // Can this browser run the decoder at all?
+    function heifOk()
+    {
+        return typeof WebAssembly === "object" && typeof Worker === "function" &&
+               typeof createImageBitmap === "function" && typeof ImageData === "function";
+    }
+
+    function heifLib() { return new URL( window.AyniHeicUrl || HERE + "lib/libheif.js", location.href ).href; }
+
+    /* The worker's own code: it runs from a blob: URL in its own thread, so
+     * nothing outside this function is in reach. libheif.wasm is fetched
+     * first and handed over, so libheif never looks for it itself. */
+    function heifWorkerMain()
+    {
+        var ready = null;
+        function load( lib )
+        {
+            if ( ready ) return ready;
+            ready = fetch( lib.replace( /\.js$/, ".wasm" ) ).then( function ( r )
+            {
+                if ( ! r.ok ) throw new Error( "libheif.wasm: HTTP " + r.status );
+                return r.arrayBuffer();
+            } ).then( function ( wasm )
+            {
+                importScripts( lib );
+                return new Promise( function ( ok, no )
+                {
+                    var done = false, mod = null;
+                    mod = self.libheif( { wasmBinary: wasm, onAbort: no,
+                                          onRuntimeInitialized: function () { done = true; if ( mod ) ok( mod ); } } );
+                    if ( done ) ok( mod );
+                } );
+            } );
+            ready.catch( function () { ready = null; } );
+            return ready;
+        }
+        self.onmessage = function ( e )
+        {
+            var d = e.data, dec = null, imgs = [];
+            load( d.lib ).then( function ( lib )
+            {
+                dec  = new lib.HeifDecoder();
+                imgs = dec.decode( new Uint8Array( d.bytes ) ) || [];
+                var im = imgs.filter( function ( x ) { return x.is_primary(); } )[ 0 ] || imgs[ 0 ];
+                if ( ! im ) throw new Error( "no picture in it" );
+                var w = im.get_width(), h = im.get_height();
+                var px = new Uint8ClampedArray( w * h * 4 );
+                return new Promise( function ( ok, no )
+                {
+                    im.display( { data: px, width: w, height: h }, function ( r ) { r ? ok( { w: w, h: h, px: px } ) : no( new Error( "cannot decode it" ) ); } );
+                } ).finally( function ()
+                {
+                    imgs.forEach( function ( x ) { try { x.free(); } catch ( _ ) {} } );
+                    try { if ( dec.decoder ) { lib.heif_context_free( dec.decoder ); dec.decoder = null; } } catch ( _ ) {}
+                } );
+            } ).then( function ( r )
+            {
+                self.postMessage( { id: d.id, w: r.w, h: r.h, px: r.px.buffer }, [ r.px.buffer ] );
+            }, function ( err )
+            {
+                self.postMessage( { id: d.id, error: String( ( err && err.message ) || err ) } );
+            } );
+        };
+    }
+
+    var heifWorker = null, heifSrc = "", heifWaiting = {}, heifSeq = 0, heifIdle = 0, heifLine = Promise.resolve();
+
+    function heifThread()
+    {
+        if ( heifWorker ) return heifWorker;
+        heifSrc = URL.createObjectURL( new Blob( [ "(" + heifWorkerMain.toString() + ")();" ], { type: "text/javascript" } ) );
+        heifWorker = new Worker( heifSrc );
+        heifWorker.onmessage = function ( e )
+        {
+            var job = heifWaiting[ e.data.id ];
+            delete heifWaiting[ e.data.id ];
+            if ( job ) job( e.data );
+        };
+        heifWorker.onerror = function ( e )
+        {
+            var jobs = heifWaiting;
+            heifWaiting = {};
+            dropHeifWorker();
+            Object.keys( jobs ).forEach( function ( id ) { jobs[ id ]( { error: ( e && e.message ) || "worker failed" } ); } );
+        };
+        return heifWorker;
+    }
+
+    function dropHeifWorker()
+    {
+        if ( heifWorker ) heifWorker.terminate();
+        if ( heifSrc ) URL.revokeObjectURL( heifSrc );
+        heifWorker = null; heifSrc = "";
+    }
+
+    // { w, h, px }: the RGBA pixels of the HEIC in `blob`, turned the way it
+    // is seen (libheif applies its rotation and mirroring).
+    function heifPixels( blob )
+    {
+        var run = heifLine.then( function () { return blob.arrayBuffer(); } ).then( function ( buf )
+        {
+            clearTimeout( heifIdle );
+            return new Promise( function ( ok, no )
+            {
+                var id = ++heifSeq;
+                // A file libheif chokes on must not hold the line for ever.
+                var stuck = setTimeout( function ()
+                {
+                    if ( ! heifWaiting[ id ] ) return;
+                    delete heifWaiting[ id ];
+                    dropHeifWorker();
+                    no( new Error( "HEIC: no answer" ) );
+                }, 90000 );
+                heifWaiting[ id ] = function ( d ) { clearTimeout( stuck ); d.error ? no( new Error( "HEIC: " + d.error ) ) : ok( d ); };
+                heifThread().postMessage( { id: id, lib: heifLib(), bytes: buf }, [ buf ] );
+            } );
+        } );
+        heifLine = run.catch( function () {} ).then( function ()
+        {
+            clearTimeout( heifIdle );
+            heifIdle = setTimeout( dropHeifWorker, 30000 );
+        } );
+        return run;
+    }
+
+    function heifBitmap( blob )
+    {
+        return heifPixels( blob ).then( function ( d )
+        {
+            return createImageBitmap( new ImageData( new Uint8ClampedArray( d.px ), d.w, d.h ) );
+        } );
+    }
+
+    /* `blob` the way an <img> can show it: itself, unless it is a HEIC this
+     * browser cannot draw - then a JPEG copy of it, EDIT_MAX px a side at
+     * most. The same Blob gets the same answer (kept while the Blob lives). */
+    var views = new WeakMap();
+
+    function viewable( blob )
+    {
+        var p = views.get( blob );
+        if ( p ) return p;
+        p = blob.slice( 0, 64 ).arrayBuffer().then( function ( b )
+        {
+            if ( ! heifBytes( new Uint8Array( b ) ) ) return blob;
+            // Straight to the decoder: through bitmap() this copy would wait for itself.
+            return loadPlain( blob ).then( function () { return blob; }, function ()
+            {
+                return heifBitmap( blob ).then( function ( bmp )
+                {
+                    return shrinkToJpeg( bmp, { maxW: EDIT_MAX, maxH: EDIT_MAX, quality: 0.9 } )
+                        .finally( function () { closeBitmap( bmp ); } );
+                } );
+            } );
+        } );
+        views.set( blob, p );
+        p.catch( function () { views.delete( blob ); } );
+        return p;
+    }
+
     /* Draw `source` (an ImageBitmap, an <img>, a File or a Blob) into a JPEG
      * that fits inside opts.maxW x opts.maxH, keeping the aspect ratio.
      * Returns a Blob. Never enlarges: the scale is capped at 1.
@@ -156,7 +381,7 @@
         }
         else if ( window.createImageBitmap )
         {
-            bmp = await decode( source );
+            bmp = await bitmap( source );
             owned = true;
             w = bmp.width; h = bmp.height;
         }
@@ -301,7 +526,8 @@
     {
         try
         {
-            var seg = exifSegment( new Uint8Array( await srcFile.arrayBuffer() ) );
+            var src = new Uint8Array( await srcFile.arrayBuffer() );
+            var seg = exifSegment( src ) || await heifSegment( src );
             if ( ! seg ) return jpegBlob;
             fixExif( seg, newW, newH );
 
@@ -317,6 +543,164 @@
             return new Blob( [ out ], { type: "image/jpeg" } );
         }
         catch ( e ) { return jpegBlob; }
+    }
+
+    /* The Exif of a HEIC / HEIF: its TIFF data (from the "II" / "MM"
+     * header on), or null. A HEIF is a row of boxes - ftyp, then meta and
+     * mdat in either order (an iPhone puts meta first, a Samsung last, after
+     * the pixels). In meta, iinf names the items (the Exif one is of type
+     * "Exif") and iloc says where each one's bytes lie: in the file, or in
+     * meta's own idat box. The item: a 4-byte offset, then the TIFF data
+     * that far on.
+     *
+     * read( offset, length ) answers a Promise of those bytes (fewer at the
+     * end of the file), so a file on a server is read in a few small
+     * ranges, never whole. Anything odd answers null. */
+    async function heifTiff( read )
+    {
+        var CHUNK = 65536, META_MAX = 1 << 20, EXIF_MAX = 1 << 20;
+        var buf = await read( 0, CHUNK ), base = 0, pos = 0, meta = null;
+        if ( ! heifBytes( buf ) ) return null;
+
+        // The top-level boxes, hopping over the big ones, to meta.
+        for ( var k = 0; k < 64 && ! meta; k++ )
+        {
+            if ( pos - base + 16 > buf.length ) { base = pos; buf = await read( pos, CHUNK ); if ( buf.length < 8 ) return null; }
+            var o = pos - base, size = be32( buf, o ), hdr = 8;
+            if ( size === 1 ) { if ( o + 16 > buf.length ) return null; size = be32( buf, o + 8 ) * 4294967296 + be32( buf, o + 12 ); hdr = 16; }
+            if ( size === 0 ) return null;                       // "to the end": the last box, and not meta
+            if ( size < hdr ) return null;
+            if ( str4( buf, o + 4 ) === "meta" )
+            {
+                if ( size > META_MAX ) return null;
+                if ( o + size > buf.length ) { base = pos; buf = await read( pos, size ); o = 0; if ( buf.length < size ) return null; }
+                meta = buf.subarray( o + hdr + 4, o + size );    // + 4: version and flags
+            }
+            pos += size;
+        }
+        if ( ! meta ) return null;
+
+        function boxes( u8, from, to )
+        {
+            var out = [];
+            while ( from + 8 <= to && out.length < 4096 )
+            {
+                var n = be32( u8, from ), h = 8;
+                if ( n === 1 ) return out;                        // a 64-bit box inside meta: not metadata
+                if ( n === 0 ) n = to - from;
+                if ( n < h || from + n > to ) return out;
+                out.push( { type: str4( u8, from + 4 ), body: from + h, end: from + n } );
+                from += n;
+            }
+            return out;
+        }
+
+        var exifId = -1, iloc = null, idat = null;
+        boxes( meta, 0, meta.length ).forEach( function ( b )
+        {
+            if ( b.type === "iloc" ) iloc = meta.subarray( b.body, b.end );
+            else if ( b.type === "idat" ) idat = meta.subarray( b.body, b.end );
+            else if ( b.type === "iinf" && b.end - b.body >= 6 )
+            {
+                var inf = meta.subarray( b.body, b.end );
+                boxes( inf, inf[ 0 ] === 0 ? 6 : 8, inf.length ).forEach( function ( e )
+                {
+                    if ( e.type !== "infe" || exifId >= 0 ) return;
+                    var v = inf[ e.body ];
+                    if ( v === 2 && e.end - e.body >= 12 && str4( inf, e.body + 8 ) === "Exif" ) exifId = be16( inf, e.body + 4 );
+                    else if ( v === 3 && e.end - e.body >= 14 && str4( inf, e.body + 10 ) === "Exif" ) exifId = be32( inf, e.body + 4 );
+                } );
+            }
+        } );
+        if ( exifId < 0 || ! iloc || iloc.length < 8 ) return null;
+
+        // iloc: field sizes, then per item its extents.
+        var v = iloc[ 0 ], at = 4;
+        var offSize = iloc[ at ] >> 4, lenSize = iloc[ at ] & 15, baseSize = iloc[ at + 1 ] >> 4;
+        var idxSize = ( v === 1 || v === 2 ) ? iloc[ at + 1 ] & 15 : 0;
+        at += 2;
+        function num( n )
+        {
+            if ( at + n > iloc.length ) throw new Error( "iloc" );
+            var x = n === 4 ? be32( iloc, at ) : n === 8 ? be32( iloc, at ) * 4294967296 + be32( iloc, at + 4 ) : n === 2 ? be16( iloc, at ) : 0;
+            if ( n !== 0 && n !== 2 && n !== 4 && n !== 8 ) throw new Error( "iloc" );
+            at += n;
+            return x;
+        }
+        var parts = null, method = 0;
+        try
+        {
+            var count = num( v < 2 ? 2 : 4 );
+            for ( var i = 0; i < count && ! parts; i++ )
+            {
+                var id = num( v < 2 ? 2 : 4 );
+                method = ( v === 1 || v === 2 ) ? num( 2 ) & 15 : 0;
+                var dataRef = num( 2 ), baseOff = num( baseSize ), extents = num( 2 ), list = [];
+                for ( var x = 0; x < extents; x++ )
+                {
+                    num( idxSize );
+                    list.push( { off: baseOff + num( offSize ), len: num( lenSize ) } );
+                }
+                if ( id === exifId ) parts = dataRef === 0 && method !== 2 ? list : [];
+            }
+        }
+        catch ( e ) { return null; }
+        if ( ! parts || ! parts.length ) return null;
+
+        // The item's bytes, all its extents joined.
+        var chunks = [], total = 0;
+        for ( var j = 0; j < parts.length; j++ )
+        {
+            var p = parts[ j ];
+            if ( ! p.len || total + p.len > EXIF_MAX ) return null;
+            var c = method === 1 ? ( idat && p.off + p.len <= idat.length ? idat.subarray( p.off, p.off + p.len ) : null )
+                                 : await read( p.off, p.len );
+            if ( ! c || c.length < p.len ) return null;
+            chunks.push( c );
+            total += p.len;
+        }
+        var item = new Uint8Array( total );
+        for ( var q = 0, w = 0; q < chunks.length; q++ ) { item.set( chunks[ q ], w ); w += chunks[ q ].length; }
+        if ( item.length < 4 ) return null;
+        var t = 4 + be32( item, 0 );
+        if ( t + 8 > item.length ) return null;
+        var tiff = item.subarray( t );
+        var order = str4( tiff, 0 );
+        return order === "II*\0" || order === "MM\0*" ? tiff : null;
+    }
+
+    // `tiff` as a JPEG Exif segment (FFE1, its length, "Exif\0\0", the
+    // data). Its length field holds 65535 at most: a longer one is clipped.
+    function app1( tiff )
+    {
+        var seg = new Uint8Array( 10 + tiff.length ), len = Math.min( 0xFFFF, tiff.length + 8 );
+        seg.set( [ 0xFF, 0xE1, len >> 8, len & 0xFF, 0x45, 0x78, 0x69, 0x66, 0, 0 ] );
+        seg.set( tiff, 10 );
+        return seg;
+    }
+
+    // A HEIF's Exif as a segment copyExif can put in a JPEG; null when it
+    // has none, or one too long for a JPEG segment.
+    async function heifSegment( u8 )
+    {
+        if ( ! heifBytes( u8 ) ) return null;
+        var tiff = await heifTiff( function ( o, n ) { return Promise.resolve( u8.subarray( o, o + n ) ); } );
+        return tiff && tiff.length + 8 <= 0xFFFF ? app1( tiff ) : null;
+    }
+
+    /* A HEIC's Exif, wrapped as a tiny JPEG that holds nothing else - so
+     * what reads a JPEG's Exif (exifAt; Photos' dates and places) reads it
+     * the same way. read( offset, length ): as heifTiff's. null: none. */
+    async function heifExif( read )
+    {
+        var tiff = null;
+        try { tiff = await heifTiff( read ); } catch ( e ) {}
+        if ( ! tiff ) return null;
+        var seg = app1( tiff ), out = new Uint8Array( 4 + seg.length );
+        out.set( [ 0xFF, 0xD8 ], 0 );
+        out.set( seg, 2 );
+        out.set( [ 0xFF, 0xD9 ], 2 + seg.length );
+        return out;
     }
 
     /* The image editors (Drive, Photos, Chat) save what their canvas holds,
@@ -675,8 +1059,17 @@
 
     var EDIT_MAX = 4096;                  // longest side of an edit: an upload shrinks it later; an iPhone canvas stops near 16.7 MP
 
-    // A picture, drawn the way it is seen (the browser applies its Exif turn).
+    // A picture, drawn the way it is seen (the browser applies its Exif turn);
+    // a HEIC this browser cannot draw, as its JPEG copy (viewable).
     function loadImg( blob )
+    {
+        return loadPlain( blob ).catch( function ( err )
+        {
+            return viewable( blob ).then( function ( v ) { if ( v === blob ) throw err; return loadPlain( v ); } );
+        } );
+    }
+
+    function loadPlain( blob )
     {
         return new Promise( function ( ok, no )
         {
@@ -703,7 +1096,7 @@
         g.drawImage( img, box.x, box.y, box.w, box.h, 0, 0, w, ht );
         var blob = await new Promise( function ( ok ) { c.toBlob( ok, "image/jpeg", 0.92 ); } );
         if( ! blob ) throw new Error( "render" );
-        if( isJpeg( file ) ) blob = await copyExif( file, blob, c.width, c.height );
+        if( isJpeg( file ) || isHeif( file ) ) blob = await copyExif( file, blob, c.width, c.height );
         return new File( [ blob ], jpegName( file.name || "foto" ), { type: "image/jpeg" } );
     }
 
@@ -735,7 +1128,20 @@
             box.hidden = false;
         }
         img.onload  = place;
-        img.onerror = function () { f.close(); Ayni.toast( "err", Ayni.t( "ayni.photo.failed" ) ); };
+        var fail = function () { f.close(); Ayni.toast( "err", Ayni.t( "ayni.photo.failed" ) ); };
+        img.onerror = function ()
+        {
+            // A HEIC this browser cannot draw: its JPEG copy (viewable), once.
+            if( img._view ) { fail(); return; }
+            img._view = true;
+            viewable( file ).then( function ( v )
+            {
+                if( v === file ) throw new Error( "load" );
+                URL.revokeObjectURL( url );
+                url = URL.createObjectURL( v );
+                img.src = url;
+            } ).catch( fail );
+        };
         window.addEventListener( "resize", place );
         f.layer._onClose = function () { window.removeEventListener( "resize", place ); URL.revokeObjectURL( url ); };
 
@@ -878,11 +1284,12 @@
             var body = h( "div", { class: "photo-review" } );
             files = files.slice();
             var urls = files.map( function ( f ) { return URL.createObjectURL( f ); } );
+            var shown = [];                       // the <img> of each photo
             var edited = false, busy = false;
             var tools = h( "div", { class: "prev-tools" } );
             if( files.length === 1 )
             {
-                var one = h( "img", { class: "prev-one", attrs: { src: urls[ 0 ], alt: "" } } );
+                var one = shown[ 0 ] = h( "img", { class: "prev-one", attrs: { src: urls[ 0 ], alt: "" } } );
                 // The edit replaces the photo here; it is what goes.
                 var take = function ( f )
                 {
@@ -910,9 +1317,23 @@
             else
             {
                 var grid = h( "div", { class: "prev-grid" } );
-                urls.forEach( function ( u ) { grid.appendChild( h( "img", { attrs: { src: u, alt: "" } } ) ); } );
+                urls.forEach( function ( u, i ) { grid.appendChild( shown[ i ] = h( "img", { attrs: { src: u, alt: "" } } ) ); } );
                 body.appendChild( grid );
             }
+
+            // A HEIC this browser cannot draw is shown - and read - as its
+            // JPEG copy (viewable); the file that goes is still the HEIC.
+            files.forEach( function ( f, i )
+            {
+                if( ! isHeif( f ) ) return;
+                viewable( f ).then( function ( v )
+                {
+                    if( v === f || files[ i ] !== f || ended ) return;
+                    URL.revokeObjectURL( urls[ i ] );
+                    urls[ i ] = URL.createObjectURL( v );
+                    shown[ i ].src = urls[ i ];
+                }, function () {} );
+            } );
 
             // Read text: the language, the bar, the text to check, then what goes.
             var ocr = opts.ocr, lang = ocr && ( ocr.langs.indexOf( ocr.lang ) !== -1 ? ocr.lang : ocr.langs[ 0 ] );
@@ -973,7 +1394,7 @@
                         for( var i = 0; i < files.length; i++ )
                         {
                             var at = i;
-                            var r = await ocr.recognize( files[ i ], { language: lang, maxLength: TEXT_MAX, signal: ctl.signal,
+                            var r = await ocr.recognize( await viewable( files[ i ] ), { language: lang, maxLength: TEXT_MAX, signal: ctl.signal,
                                 onProgress: function ( f ) { if( live() ) { var p = ( at + f ) / files.length; bar.value = p; say( Math.round( p * 100 ) ); } } } );
                             if( ! live() ) return;
                             if( r.text.trim() ) parts.push( r.text.trim() );
@@ -1082,6 +1503,10 @@
         dropThumb:    dropThumb,
         copyExif:     copyExif,
         exifAt:       exifAt,       // where a JPEG's Exif block is (Photos reads dates and places)
+        isHeif:       isHeif,       // called or typed HEIC / HEIF (a name, a File, a Blob)
+        heifOk:       heifOk,       // this browser can run the HEIC decoder
+        heifExif:     heifExif,     // a HEIC's Exif as a tiny JPEG, read in ranges
+        viewable:     viewable,     // a Blob an <img> can show: a HEIC's JPEG copy where needed
         jpegName:     jpegName,
         EDIT_EXT:     EDIT_EXT,     // what Image can edit (Drive opens these there)
         isJpeg:       isJpeg,

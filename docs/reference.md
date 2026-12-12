@@ -226,7 +226,7 @@ The page follows the system setting until the user picks light or dark (`ayni-th
 | `ayni-doc.js`, `ayni-doc.css`, `ayni-menutable.js` | Optional: `AyniDoc`, a document with autosave and drafts; `AyniMenus` |
 | `ayni-deskpage.js`, `.css`, `ayni-tiling.js`, `ayni-desk-rule.js` | Optional: `Ayni.deskPage`, a desktop of windows that each hold a page: the desk, the bar, More with the window and bar options, the switcher, and slots for the app's gadgets |
 | `ayni-media.js`, `.css`, `ayni-playon.js` | Optional: `Ayni.media`, `AyniPlayOn` |
-| `ayni-photo.js`, `ayni-image-editor.js`, `ayni-image.css` | Optional: `AyniPhoto`, `AyniImageEditor`; the editor needs Fabric, `window.AyniFabricUrl` says where |
+| `ayni-photo.js`, `ayni-image-editor.js`, `ayni-image.css` | Optional: `AyniPhoto`, `AyniImageEditor`; the editor needs Fabric, `window.AyniFabricUrl` says where. A HEIC in a browser that cannot draw one needs libheif's WebAssembly build (`libheif.js` + `libheif.wasm` side by side, LGPL; npm `libheif-js`), fetched the first time one is drawn: `window.AyniHeicUrl` says where `libheif.js` is (default `lib/libheif.js` beside `ayni-photo.js`) |
 | `ayni-map.js`, `.css` | Optional: `AyniBaseMap`; needs Leaflet |
 | `ayni-crypt.js`, `ayni-fx.js`, `formats/` | Optional: `AyniCrypt`, `AyniFx`, `formats/ical.js` (needs luxon, rrule), `formats/vcard.js` |
 | `ayni-vault.js`, `ayni-passkey.js` | Optional: `AyniVault`, one key for every locked document (a lock password, passkeys, a recovery code; `data/vault.json` holds it only wrapped); `AyniPasskey`, make and confirm passkeys, and their list dialog (guidelines 18.12; checks: `tests/vault-only.html`) |
