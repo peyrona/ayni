@@ -76,7 +76,7 @@ The markup of each control is the one in `gallery/index.html`: copy a specimen f
 | Folding section label | `.section-label` holding a `button` with `aria-controls`; `data-key` keeps the choice |
 | Tag | `span.tag` |
 | Pick list (list box) | `ul.lb[role="listbox"]`, `aria-multiselectable="true"` for several |
-| Item list (a view's main list) | rows with `data-id` in a container, wired with `Ayni.list(container, { actions, bar, open, … })`; the picked group is an empty `.tb-group` in the title row |
+| Item list (a view's main list) | rows with `data-id` in a container, wired with `Ayni.list(container, { actions, bar, open, swipe, … })`; the picked group is an empty `.tb-group` in the title row; `swipe: { left, right }` names the action a finger drawn that way along a row runs (touch) |
 | Drop-down list, filtered list, combo box | `.picker` with `data-picker="list"`, `"filter"` or `"combo"`, or an empty `.picker` filled by `Ayni.picker`; inside `[role="toolbar"]` it takes the toolbar look; in a menu row, `.menu-field` with the label and the picker |
 | Text field | `input.input` or `textarea.input` (the class gives the look); with its label: `.field` > `label[for]` + the field; `.field-row` puts fields side by side, `.fields` stacks them outside a Panel body; `span.req` marks a required one |
 | Text field with buttons inside | `.input-group` |

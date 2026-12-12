@@ -56,6 +56,7 @@
     open: (id) => say('opened ' + id), openMiddle: (id) => say('middle ' + id),
     pickable: (id) => id !== 'hdr',
     drag: { text: (ids) => ids.join(',') },
+    swipe: { left: ['zip', 'del'], right: (id) => (id === 'b' ? null : 'star') },
     onSelect: (ids) => say('sel ' + ids.join('')) });
   /* A grid of cards with no letter keys: typing jumps, arrows go by place */
   window.grid = Ayni.list('#grid', { grid: () => true, count: false,

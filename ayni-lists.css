@@ -93,6 +93,21 @@ html.touch .tree-ghost { translate: -50% calc(-100% - 32px); }
 .item-list [aria-selected]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* The pick the count (or a closed search) just scrolled to flashes once */
 .item-list .flash { animation: ayni-flash 1.2s ease-out; }
+/* Swipe (Ayni.list swipe): the browser leaves sideways strokes on a row to the list. The row moves over a band in the
+   action's colour, its icon and label at the screen's edge; past the line the band turns solid (.armed) */
+.swipe-rows [aria-selected] { touch-action: pan-y pinch-zoom; }
+.item-list.swiping { overflow-x: clip; }
+.swipe-band { --swipe: var(--accent); position: absolute; top: 0; bottom: 0; box-sizing: content-box; padding: 0; display: flex; align-items: center; gap: 8px;
+  overflow: hidden; white-space: nowrap; font-weight: 600; color: var(--swipe);
+  background: color-mix(in srgb, var(--swipe) 22%, transparent); transition: background var(--tr-fast), color var(--tr-fast); pointer-events: none; }
+.swipe-band > * { flex: none; }
+.swipe-band.left { left: 100%; flex-direction: row-reverse; }          /* the icon at the screen's edge, the label after */
+.swipe-band.right { right: 100%; }
+.swipe-band.left .icon { margin-right: 20px; }
+.swipe-band.right .icon { margin-left: 20px; }
+.swipe-band.danger { --swipe: var(--danger); }
+.swipe-band.armed { background: var(--swipe); color: var(--on-solid); }
+.swipe-band .icon { --icon: 20px; }
 @keyframes ayni-flash { 0%, 40% { outline: 3px solid var(--text); outline-offset: -3px; } 100% { outline: 3px solid transparent; outline-offset: -3px; } }
 
 /* The picked group in the title row: the count with its × (clears) and its number (goes to the next pick), then

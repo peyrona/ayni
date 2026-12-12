@@ -201,8 +201,9 @@ const dropZone = (host, cfg) => {
    ({ text(ids), can(id) }), tree (the navigation tree beside it), main (true: the view's main list, whose keys work
    while the focus is on the title row's buttons too), active() (false: not now, a sub-view), onSelect(ids),
    contextmenu (false: none), allIds() (every id the list holds, drawn or not: a list drawn in batches as it scrolls;
-   Select all picks them all and a redraw keeps the picks among them). The page never redraws the list on a pick: the
-   list paints aria-selected in place */
+   Select all picks them all and a redraw keeps the picks among them), swipe ({ left, right }: what a finger drawn that way
+   along a row runs on it - an action's id, a list of ids (the first that can run on the row) or fn(id) -> either; touch
+   only, not while picking). The page never redraws the list on a pick: the list paints aria-selected in place */
 /* The tick square of a row, for a page that draws it in its own place in the row (else the list puts it first) */
 const tickHtml = () => `<button type="button" class="pick-tick" data-tick tabindex="-1" data-tip="${tx('pick')}" aria-label="${tx('pick')}">${icon('check')}</button>`;
 const list = (el, cfg = {}) => {
@@ -415,6 +416,81 @@ const list = (el, cfg = {}) => {
     picking = true; if (!has(id)) { sel.push(id); anchor = id; }
     cursor = id; changed();
   });
+  /* ---- Swipe (touch, cfg.swipe): a finger drawn sideways along a row runs one of the list's actions on that row ----
+     The row follows the finger over a band in the action's colour (red for a danger one) with its icon and label. Past a
+     third of the row (at most 140 px) the band turns solid and buzzes once: lifted there, the action runs; brought back
+     under it, nothing happens. Never with a mouse or pen, never while picking; a stroke that starts up or down scrolls */
+  if (cfg.swipe) {
+    box.classList.add('swipe-rows');                  // the browser leaves sideways strokes to the list (ayni-lists.css)
+    let sw = null, swallowTill = 0, settle = null;     // settle: puts a row still sliding back in place at once
+    /* The first of the side's actions that can run on this row (where and when, as its button) */
+    const swipeAction = (side, id) => {
+      let want = cfg.swipe[side]; if (typeof want === 'function') want = want(id);
+      return [].concat(want || []).map((x) => actions.find((a) => a.id === x)).find((a) => a && enabled(a, [id])) || null;
+    };
+    /* What shows behind the row: the colour of the area under it, so the row hides the band as it moves */
+    const baseBg = (el) => { for (let p = el.parentElement; p; p = p.parentElement) { const c = getComputedStyle(p).backgroundColor; if (c && c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c)) return c; } return 'Canvas'; };
+    const lock = (side) => {
+      const a = swipeAction(side, sw.id); if (!a) return false;
+      const r = sw.r, own = getComputedStyle(r);
+      sw.side = side; sw.a = a; sw.w = r.offsetWidth; sw.limit = Math.min(140, sw.w / 3);
+      sw.css = r.getAttribute('style');                // the row's own style, put back at the end
+      r.style.transition = 'none';
+      if (own.position === 'static') r.style.position = 'relative';
+      r.style.background = `linear-gradient(${own.backgroundColor}, ${own.backgroundColor}), ${baseBg(r)}`;
+      const b = document.createElement('div');
+      b.className = `swipe-band ${side}${a.danger ? ' danger' : ''}`; b.setAttribute('aria-hidden', 'true');
+      b.innerHTML = `${iconHtml(iconOf(a, [sw.id]) || '')}<span>${esc(labelOf(a, [sw.id]) || '')}</span>`;
+      r.append(b); sw.band = b; box.classList.add('swiping');
+      return true;
+    };
+    /* The row back in place (lifted, cancelled); run: the action, when it was lifted past the line */
+    const finish = (run) => {
+      const s = sw; sw = null; if (!s?.band) return;
+      swallowTill = performance.now() + 400;           // no tap from this stroke opens the row
+      /* Once: at the end of the row's own slide back, soon after should it never end, or at the next touch */
+      const r = s.r;
+      const done = () => {
+        if (s.over) return; s.over = true; r.removeEventListener('transitionend', slid);
+        if (settle === done) settle = null;
+        s.band.remove();
+        if (s.css == null) r.removeAttribute('style'); else r.setAttribute('style', s.css);
+        box.classList.remove('swiping');
+      };
+      settle = done;
+      const slid = (e) => { if (e.target === r && e.propertyName === 'transform') done(); };
+      r.style.transition = 'transform var(--tr-move)'; r.style.transform = '';
+      if (/[1-9]/.test(getComputedStyle(r).transitionDuration)) { r.addEventListener('transitionend', slid); setTimeout(done, 400); } else done();
+      if (run && s.armed && r.isConnected && enabled(s.a, [s.id])) s.a.run([s.id]);
+    };
+    box.addEventListener('touchstart', (e) => {
+      /* A second finger ends the stroke; a stroke left behind (its row redrawn under the finger: no touchend came here)
+         ends too; a row still sliding back settles before anything starts */
+      if (sw) finish(false);
+      settle?.();
+      if (e.touches.length !== 1 || picking || off()) return;
+      const r = rowFrom(e); if (!r || inTextField(e.target)) return;
+      const t = e.touches[0]; sw = { r, id: idOf(r), x0: t.clientX, y0: t.clientY, side: null, armed: false };
+    }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      if (!sw) return;
+      const t = e.touches[0]; if (!t || e.touches.length !== 1) { finish(false); return; }
+      const dx = t.clientX - sw.x0, dy = t.clientY - sw.y0;
+      if (!sw.side) {
+        if (Math.hypot(dx, dy) < 10) return;           // as far as a long tap lets a finger move
+        /* up or down first: the page scrolls; sideways with no action that way, or picking began: nothing */
+        if (Math.abs(dx) < Math.abs(dy) * 1.5 || picking || !lock(dx < 0 ? 'left' : 'right')) { sw = null; return; }
+      }
+      if (e.cancelable) e.preventDefault();             // the page stays still while the row moves
+      const x = sw.side === 'left' ? Math.min(0, dx) : Math.max(0, dx), armed = Math.abs(x) >= sw.limit;
+      sw.r.style.transform = `translateX(${x}px)`;
+      sw.band.style.width = `${Math.abs(x)}px`;
+      if (armed !== sw.armed) { sw.armed = armed; sw.band.classList.toggle('armed', armed); if (armed && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(15); }
+    }, { passive: false });
+    box.addEventListener('touchend', () => finish(true));
+    box.addEventListener('touchcancel', () => finish(false));
+    box.addEventListener('click', (e) => { if (performance.now() < swallowTill) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  }
   if (cfg.drag) box.addEventListener('dragstart', (e) => {
     const r = rowFrom(e); if (!r) return;
     const id = idOf(r), ids = has(id) ? sel.slice() : [id];

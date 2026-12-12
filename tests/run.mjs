@@ -1637,6 +1637,40 @@ try {
     check('touch: rows are at least 44 px tall', await ev(`document.querySelector('#rows [data-id="a"]').getBoundingClientRect().height >= 44`));
     await key('Escape');
     check('touch: Esc stops picking', (await picked()) === '' && !(await ev(`document.getElementById('rows').classList.contains('picking')`)));
+
+    /* Touch: a finger drawn sideways along a row runs the list's action (swipe) */
+    const swipe = async (sel, dx, dy = 0, lift = true) => {
+      const [x, y] = await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await wait(20);
+      for (let i = 1; i <= 8; i++) { await t.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 8, y: y + dy * i / 8 }] }); await wait(16); }
+      if (lift) { await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(300); }
+    };
+    const settled = (id) => ev(`(() => { const r = document.querySelector('#rows [data-id="${id}"]'); return !r.getAttribute('style') && !r.querySelector('.swipe-band') && !document.getElementById('rows').classList.contains('swiping'); })()`);
+    check('swipe: the rows leave sideways strokes to the list', (await ev(`getComputedStyle(document.querySelector('#rows [data-id="c"]')).touchAction`)) === 'pan-y pinch-zoom');
+    await swipe('#rows [data-id="c"]', -200, 0, false);
+    check('swipe: the row follows the finger over the action\'s band (danger: red; past the line: solid)', await ev(`(() => { const r = document.querySelector('#rows [data-id="c"]'), b = r.querySelector('.swipe-band'); return r.style.transform === 'translateX(-200px)' && !!b && b.classList.contains('left') && b.classList.contains('danger') && b.classList.contains('armed') && b.lastElementChild.textContent === 'Delete' && !!b.querySelector('.icon'); })()`));
+    await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(300);
+    check('swipe: lifted past the line, left runs its action on that row; no tap opens it', (await log()) === 'del c', await log());
+    check('swipe: the row is back in place, band gone', await settled('c'));
+    await swipe('#rows [data-id="c"]', -50);
+    check('swipe: lifted before the line, nothing runs', (await log()) === '' && await settled('c'), await log());
+    await swipe('#rows [data-id="z"]', -200);
+    check('swipe: the first of the side\'s actions that can run on the row', (await log()) === 'zip z', await log());
+    await swipe('#rows [data-id="c"]', 200);
+    check('swipe: right runs the other side\'s action', (await log()) === 'star c', await log());
+    await swipe('#rows [data-id="b"]', 200);
+    check('swipe: a side with no action for that row does nothing (and opens nothing)', (await log()) === '' && await settled('b'), await log());
+    await swipe('#rows [data-id="c"]', -200, 0, false);
+    { const [x, y] = await ev(`(() => { const r = document.querySelector('#rows [data-id="e"]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 200, y: y - 40, id: 0 }, { x, y, id: 1 }] }); await wait(30);
+      await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(300); }
+    check('swipe: a second finger ends the stroke: the row settles, nothing runs', (await log()) === '' && await settled('c'), await log());
+    await swipe('#rows [data-id="c"]', 30, 160);
+    check('swipe: a stroke that starts up or down is a scroll, not a swipe', !/del|star/.test(await log()) && await settled('c'));
+    await hold('#rows [data-id="d"]'); await log();
+    await swipe('#rows [data-id="c"]', -200);
+    check('swipe: not while picking', (await log()) === '' && (await picked()) === 'd' && await settled('c'), await log());
+    await key('Escape');
     await ev(`(Ayni.setTouchPreview(false), true)`); await reset();
 
     /* Redraws and drag and drop */
