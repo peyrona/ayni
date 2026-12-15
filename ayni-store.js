@@ -79,7 +79,9 @@
  *     the cache (`sent` = the ids it took to the server, `last` = the ONE
  *     save the cache's version answers - never one it took in from another
  *     page); other pages keep theirs, so their next save gets 412 -> merge,
- *     or the conflict question.
+ *     or the conflict question. `bodies` marks the texts a merging entry was
+ *     built on: one of them found on the server (its answer not here yet, or
+ *     lost) is the base of that merge (baseFor).
  *   - Another page's save waiting in the outbox is never replaced: a merging
  *     store merges this page's body into it (from the older of the two bases
  *     when one descends from the other, else with no base, which keeps every
@@ -358,6 +360,35 @@
     function holds( h, e ) { return !! h && !! h.id && !! e && ( h.id === idOf( e ) || ( h.inc || [] ).indexOf( idOf( e ) ) !== -1 ); }
 
     function keepIds( e ) { return ( e.inc || [] ).concat( [ idOf( e ) ] ).slice( -KEEP_IDS ); }
+
+    // A text body's mark (its length and a 53-bit hash); "" for bytes.
+    function bodyKey( b )
+    {
+        if( typeof b !== "string" ) return "";
+        var x = 0xdeadbeef, y = 0x41c6ce57;
+        for( var i = 0; i < b.length; i++ )
+        {
+            var ch = b.charCodeAt( i );
+            x = Math.imul( x ^ ch, 2654435761 );
+            y = Math.imul( y ^ ch, 1597334677 );
+        }
+        x = Math.imul( x ^ ( x >>> 16 ), 2246822507 ) ^ Math.imul( y ^ ( y >>> 13 ), 3266489909 );
+        y = Math.imul( y ^ ( y >>> 16 ), 2246822507 ) ^ Math.imul( x ^ ( x >>> 13 ), 3266489909 );
+        return b.length + ":" + ( 4294967296 * ( 2097151 & y ) + ( x >>> 0 ) );
+    }
+
+    // The bodies a merging entry was built on: those `e` was, and its own.
+    function keepBodies( e ) { return ( e.bodies || [] ).concat( e.mrg ? [ bodyKey( e.body ) ] : [] ).filter( Boolean ).slice( -KEEP_IDS ); }
+
+    // The base to merge queued save `e` with the server's `theirs` from: e's
+    // version's - unless the file there IS a save e was built on, whose answer
+    // has not come (another tab sent it this moment, or the answer was lost).
+    // Then that one: from the older base, what was deleted or undone after it
+    // would come back.
+    function baseFor( e, ver, theirs )
+    {
+        return ( e.bodies || [] ).length && e.bodies.indexOf( bodyKey( theirs ) ) !== -1 ? theirs : ver.base;
+    }
 
     function addKeys( list, more )
     {
@@ -1788,7 +1819,7 @@
 
             var old     = c.out;
             var docMine = c.doc && ours( c.doc ) ? c.doc : null;
-            var v, inc, anc, merged = null;
+            var v, inc, anc, bodies, merged = null;
             var ius = conflicts || !! ( old && old.ius );
             var mrg = !! mergeFn || !! ( old && old.mrg );
 
@@ -1798,6 +1829,7 @@
                 v   = entryVer( old, docMine );
                 inc = keepIds( old );
                 anc = old.anc || [];
+                bodies = keepBodies( old );
             }
             else if( old && conflicts && ! ( mergeFn && typeof body === "string" && typeof old.body === "string" ) )
             {
@@ -1829,6 +1861,7 @@
                 id   = newId();   // a new save: no page holds it until its app has taken it in
                 v    = later ? verOf( basis ) : ov;   // the newer of the two versions it holds
                 inc  = keepIds( old );
+                bodies = keepBodies( old );
                 anc  = addKeys( addKeys( old.anc, basis ? basis.anc || [] : [] ), mine ? [] : [ later ? qk : bk ] );
             }
             else if( old )
@@ -1848,7 +1881,7 @@
             var e = setVer( { path: path, body: body, queuedAt: now,
                               conflict: ! mrg && !! old.conflict,   // a merging save merges again instead of staying held
                               bin: binary || body instanceof Uint8Array, ius: ius, who: ME || old.who || "", mrg: mrg,
-                              ver: 1, id: id, inc: inc, anc: anc }, v );
+                              ver: 1, id: id, inc: inc, anc: anc, bodies: bodies || [] }, v );
 
             return { entry: e, merged: merged, tx: { out: e, doc: cached( e ) } };
 
@@ -2264,13 +2297,13 @@
 
                     var cv     = entryVer( cur, c.doc );
                     var merged = null;
-                    try { merged = merger.fn( path, cv.base, cur.body, theirs.body ); }
+                    try { merged = merger.fn( path, baseFor( cur, cv, theirs.body ), cur.body, theirs.body ); }
                     catch ( e ) { merged = null; }
                     if( typeof merged !== "string" ) return { ret: { refused: cur } };   // -> CONFLICTS
 
                     var tv = { tag: theirs.tag, srv: theirs.srv, base: theirs.body, none: false };
                     var mm = setVer( Object.assign( {}, cur, { body: merged, conflict: false, queuedAt: nextQueuedAt(), ver: 1, id: newId(),
-                                                              inc: keepIds( cur ), anc: addKeys( cur.anc, [ vkey( cv ) ] ) } ), tv );
+                                                              inc: keepIds( cur ), bodies: keepBodies( cur ), anc: addKeys( cur.anc, [ vkey( cv ) ] ) } ), tv );
                     var d  = c.doc && ours( c.doc ) ? c.doc
                            : c.doc && c.doc.dirty ? null : { path: path, cachedAt: Date.now(), who: mm.who };
                     if( d ) { d.body = merged; d.mtime = Date.now(); d.dirty = true; setVer( d, tv ); }
