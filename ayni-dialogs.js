@@ -231,8 +231,9 @@ const dialog = ({ title, big = false, cls = '', id } = {}) => {
 
 const text = (s) => { const p = document.createElement('p'); p.className = 'text'; p.textContent = s; return p; };
 
-/* await Ayni.confirm({ title, body, confirm, danger, other, otherIcon, cancel }) -> true, false, or 'other' for the
-   third choice. A danger action is never the default: the focus starts on Cancel. Esc presses Cancel. */
+/* await Ayni.confirm({ title, body, confirm, confirmIcon, danger, other, otherIcon, cancel }) -> true, false, or 'other'
+   for the third choice; confirmIcon overrides the confirm button's icon. A danger action is never the default: the
+   focus starts on Cancel. Esc presses Cancel. */
 const confirm = (o = {}) => new Promise((resolve) => {
   if (typeof o === 'string') o = { body: o };
   const dl = dialog({ title: o.title });
@@ -240,7 +241,7 @@ const confirm = (o = {}) => new Promise((resolve) => {
   const finish = (v) => { if (dl.close()) resolve(v); };
   const cancel = dialogButton('close', o.cancel || tx('cancel'));
   const other = o.other ? dialogButton('', o.other, o.otherIcon || 'check') : null;
-  const ok = dialogButton(o.danger ? 'danger' : 'primary', o.confirm || tx('accept'));
+  const ok = dialogButton(o.danger ? 'danger' : 'primary', o.confirm || tx('accept'), o.confirmIcon);
   dl.place([cancel, ...(other ? [other] : []), ok]);
   cancel.addEventListener('click', () => finish(false));
   other?.addEventListener('click', () => finish('other'));
