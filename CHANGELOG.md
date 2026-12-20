@@ -2,7 +2,7 @@
 
 All notable changes to Ayni are listed here. Versions follow [Semantic Versioning](https://semver.org/); until 1.0 the markup and the API may still change.
 
-## Unreleased
+## 0.5.0
 
 - The update and session bars (`.session-bar`): on a narrow phone the button is always shown whole; the message wraps beside it instead (the button no longer shrinks or goes off the edge).
 - `AyniStore`: in a merging store, an item deleted or an edit undone no longer comes back when the save before it had reached the server but its answer had not arrived (another tab had just sent it, or the connection dropped). The next save met a 412 and was merged from the version before both. A queued save now keeps a mark of the texts it was built on (`bodies`), and when the server's file is one of them the merge starts from it.
